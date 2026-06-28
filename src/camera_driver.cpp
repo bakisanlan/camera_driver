@@ -1,0 +1,169 @@
+//#define DEBUG_CALLBACK_FPS
+
+#include <memory>
+
+#include "rclcpp/rclcpp.hpp"
+
+#include <opencv2/opencv.hpp>
+#include <opencv2/core.hpp>
+#include <image_transport/image_transport.hpp>
+#include <cv_bridge/cv_bridge.h>
+
+
+
+
+int main(int argc, char *argv[])
+{
+
+    std::string output_topic, format;
+    int input_height, input_width, input_framerate;
+    int output_height, output_width;
+    int sensor_id, sensor_mode, tnr_mode, ee_mode, flip_method, interpolation_method;
+    double tnr_strength, ee_strength;
+
+    cv::VideoCapture cap;
+    rclcpp::init(argc, argv);
+
+    auto camera_driver_node = rclcpp::Node::make_shared("camera_driver");
+
+    camera_driver_node->declare_parameter("outputTopic", "/camera/image_raw");
+    camera_driver_node->get_parameter("outputTopic", output_topic);
+
+    camera_driver_node->declare_parameter("inputHeight", 1080);
+    camera_driver_node->get_parameter("inputHeight", input_height);
+
+    camera_driver_node->declare_parameter("inputWidth", 1920);
+    camera_driver_node->get_parameter("inputWidth", input_width);
+
+    camera_driver_node->declare_parameter("inputFramerate", 30);
+    camera_driver_node->get_parameter("inputFramerate", input_framerate);
+
+    camera_driver_node->declare_parameter("outputHeight", 720);
+    camera_driver_node->get_parameter("outputHeight", output_height);
+
+    camera_driver_node->declare_parameter("outputWidth", 960);
+    camera_driver_node->get_parameter("outputWidth", output_width);
+
+    camera_driver_node->declare_parameter("sensorId", 0);
+    camera_driver_node->get_parameter("sensorId", sensor_id);
+
+    camera_driver_node->declare_parameter("sensorMode", 2);
+    camera_driver_node->get_parameter("sensorMode", sensor_mode);
+
+    camera_driver_node->declare_parameter("tnrMode", 0);
+    camera_driver_node->get_parameter("tnrMode", tnr_mode);
+
+    camera_driver_node->declare_parameter("tnrStrength", 0.0);
+    camera_driver_node->get_parameter("tnrStrength", tnr_strength);
+
+    camera_driver_node->declare_parameter("eeMode", 0);
+    camera_driver_node->get_parameter("eeMode", ee_mode);
+
+    camera_driver_node->declare_parameter("eeStrength", 0.0);
+    camera_driver_node->get_parameter("eeStrength", ee_strength);
+
+    camera_driver_node->declare_parameter("flipMethod", 0);
+    camera_driver_node->get_parameter("flipMethod", flip_method);
+
+    camera_driver_node->declare_parameter("interpolationMethod", 5);
+    camera_driver_node->get_parameter("interpolationMethod", interpolation_method);
+
+    // Use BGR by default so images are published in color. Set to GRAY8 to force grayscale.
+    camera_driver_node->declare_parameter("format", "BGR");
+    camera_driver_node->get_parameter("format", format);
+
+
+    RCLCPP_INFO(camera_driver_node->get_logger(), "camera driver started");
+
+    image_transport::ImageTransport it(camera_driver_node);
+    image_transport::Publisher pub = it.advertise(output_topic, 1);
+
+    std::string pipeline;
+    pipeline = "nvarguscamerasrc sensor-id=" + std::to_string(sensor_id) +
+            " sensor-mode=" + std::to_string(sensor_mode) +
+            " tnr-mode=" + std::to_string(tnr_mode) +
+            " tnr-strength=" + std::to_string(tnr_strength) +
+            " ee-mode=" + std::to_string(ee_mode) +
+            " ee-strength=" + std::to_string(ee_strength) +
+            " ! video/x-raw(memory:NVMM),width=" + std::to_string(input_width) +
+            ",height=" + std::to_string(input_height) +
+            ",format=(string)NV12" +
+            ",framerate=" + std::to_string(input_framerate) +
+            "/1 ! nvvidconv flip-method=" + std::to_string(flip_method) +
+            " interpolation-method=" + std::to_string(interpolation_method);
+
+    if (format == "BGR") {
+        // Resize and convert into CPU BGR frames that OpenCV and cv_bridge can publish.
+        pipeline += " ! video/x-raw,width=" + std::to_string(output_width) +
+                ",height=" + std::to_string(output_height) +
+                ",format=(string)BGRx ! videoconvert"
+                " ! video/x-raw, format=(string)BGR ! appsink drop=true max-buffers=1 sync=false";
+    } else {
+        pipeline += " ! video/x-raw,width=" + std::to_string(output_width) +
+                ",height=" + std::to_string(output_height) +
+                ",format=(string)" + format +
+                " ! appsink drop=true max-buffers=1 sync=false";
+    }
+
+    RCLCPP_INFO(camera_driver_node->get_logger(), "%s", pipeline.c_str());
+
+    cap.open(pipeline, cv::CAP_GSTREAMER);
+
+
+
+    if (cap.isOpened())
+        while (rclcpp::ok())
+        {
+            cv::Mat frame;
+            cap >> frame;
+            if (frame.empty()) {
+                RCLCPP_WARN(camera_driver_node->get_logger(), "Empty frame");
+                continue;
+            }
+
+            std_msgs::msg::Header header;
+            header.stamp = rclcpp::Clock().now();
+
+            std::string encoding = frame.channels() == 1 ? "mono8" : "bgr8";
+
+            sensor_msgs::msg::Image::SharedPtr msg = cv_bridge::CvImage(header, encoding, frame).toImageMsg();
+
+            // RCLCPP_INFO(camera_driver_node->get_logger(), "Timestamp %f", header.stamp.sec + header.stamp.nanosec*1e-9);
+
+            pub.publish(*msg);
+
+#ifdef DEBUG_CALLBACK_FPS
+            static auto last_time = std::chrono::steady_clock::now();
+            static std::vector<double> fps_values;
+            static constexpr size_t max_samples = 1;
+            static bool first_img = true;
+            auto current_time = std::chrono::steady_clock::now();
+            double elapsed_time = std::chrono::duration<double>(current_time - last_time).count();
+
+            last_time = current_time;
+
+            if (!first_img) {
+
+                double fps = 1.0 / elapsed_time;
+
+                fps_values.push_back(fps);
+
+                if (fps_values.size() > max_samples) {
+                    fps_values.erase(fps_values.begin());
+                }
+
+                double avg_fps = std::accumulate(fps_values.begin(), fps_values.end(), 0.0) / fps_values.size();
+
+                RCLCPP_INFO(rclcpp::get_logger("image_subscriber"), "Callback rate/FPS: %.2f ", avg_fps);
+            }
+            else
+                first_img = false;
+#endif
+        }
+    else
+        RCLCPP_ERROR(camera_driver_node->get_logger(), "Failed to open camera");
+
+    rclcpp::spin(camera_driver_node);
+    rclcpp::shutdown();
+    return 0;
+}

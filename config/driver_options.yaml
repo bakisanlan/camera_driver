@@ -1,0 +1,17 @@
+/**:
+  ros__parameters:
+    outputTopic: "/camera/image_raw"
+    inputWidth: 960
+    inputHeight: 540
+    inputFramerate: 60
+    outputWidth: 960
+    outputHeight: 540
+    sensorId: 1
+    sensorMode: 2
+    tnrMode: 0
+    tnrStrength: 0.0
+    eeMode: 0
+    eeStrength: 0.0
+    flipMethod: 0
+    interpolationMethod: 5
+    format: "GRAY8"
